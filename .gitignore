@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+*.pt
+*.pth
+*.wav
+out/
+weights/
+dumps/
+logs/
+*.safetensors
+*.nemo
+.env
+.env.*

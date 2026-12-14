@@ -1,0 +1,24 @@
+sarashina-sts — Notices and Attributions
+========================================
+
+Copyright 2026 RyotaroNumata
+The source code in this repository is licensed under the Apache License, Version 2.0 (see LICENSE).
+Model weights are distributed separately under different terms (see below).
+
+sarashina_sts/dacvae_decoder.py
+  Ported from the `dacvae` package (https://github.com/facebookresearch/dacvae),
+  Copyright (c) Meta Platforms, Inc. and affiliates, licensed under the Apache License, Version 2.0
+  (http://www.apache.org/licenses/LICENSE-2.0).
+  Modifications: only the decode path is kept; the audiotools dependency is removed and the model is
+  rebuilt from the checkpoint's stored kwargs; the watermark step is replaced by the encoder block's
+  forward_no_conv (as in Irodori-TTS).
+
+Models downloaded at runtime (not redistributed in this repository)
+  - sbintuitions/sarashina2.2-1b-instruct-v0.1 (config and tokenizer) — MIT License, Copyright (c) 2025 SB Intuitions
+  - nvidia/nemotron-3.5-asr-streaming-0.6b — OpenMDW-1.1
+  - Aratako/Semantic-DACVAE-Japanese-32dim — MIT License (weights derived from facebook/dacvae-watermarked)
+
+Model weights of this project (LM + ear adapters, Voicer; distributed separately)
+  - Fine-tuned from sbintuitions/sarashina2.2-1b-instruct-v0.1 (MIT License, Copyright (c) 2025 SB Intuitions).
+    The MIT license text must accompany the weights.
+  - Trained on RealPersonaChat (CC BY-SA 4.0).

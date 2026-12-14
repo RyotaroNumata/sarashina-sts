@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>sarashina 全二重 STS</title>
+<style>
+  :root {
+    /* 海と砂浜: 砂浜の背景、モデル = 夕陽、あなた = 海 */
+    --bg:#fffaf0; --lane:#f5ecd9; --text:#2a2620; --muted:#857a66; --line:#eadfc8;
+    --user:#0a84c6; --model:#ff7a45; --both:#8e5bd0; --stop:#0a84c6;
+  }
+  @media (prefers-color-scheme: dark) {
+    /* 夜の海 */
+    :root { --bg:#0e1a26; --lane:#172636; --text:#f1ede4; --muted:#93a0ad; --line:#26384a;
+            --user:#4fb3e8; --model:#ff8a5c; --both:#b392f0; --stop:#4fb3e8; }
+  }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; }
+  body { background:var(--bg); color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP","Yu Gothic UI",Meiryo,sans-serif;
+    -webkit-font-smoothing:antialiased;
+    display:flex; flex-direction:column; gap:18px; height:100dvh;
+    padding:18px 18px calc(18px + env(safe-area-inset-bottom)); max-width:760px; margin:0 auto; }
+
+  /* 上部: ボタン + 状態 */
+  .top { display:flex; align-items:center; gap:12px; }
+  #talk { padding:10px 22px; border:none; border-radius:999px; background:var(--text); color:var(--bg);
+    font-size:15px; font-weight:600; cursor:pointer; user-select:none; white-space:nowrap; }
+  #talk.on { background:var(--stop); color:#fff; }
+  #talk:disabled { opacity:.4; cursor:default; }
+  #dot { width:9px; height:9px; border-radius:50%; background:var(--line); flex-shrink:0; transition:background .2s; }
+  #now { font-size:15px; font-weight:600; transition:color .2s; }
+  #now.user { color:var(--user); } #now.model { color:var(--model); } #now.both { color:var(--both); }
+  #now.idle { color:var(--muted); font-weight:500; }
+
+  /* 2 本のレーン */
+  .lanes { display:flex; gap:12px; }
+  .lane { flex:1; min-width:0; display:flex; flex-direction:column; gap:12px; padding:14px;
+    border-radius:20px; background:var(--lane); outline:2px solid transparent; transition:outline-color .15s; }
+  .lane.speaking { outline-color:var(--c); }
+  .who { display:flex; align-items:center; gap:10px; }
+  .orb { width:40px; height:40px; flex-shrink:0; border-radius:50%; background:var(--c); opacity:.25;
+    transform:scale(.8); transition:opacity .12s, transform .08s, box-shadow .12s; }
+  .lane.speaking .orb { opacity:1; box-shadow:0 0 0 6px color-mix(in srgb, var(--c) 22%, transparent); }
+  .name { font-size:14px; color:var(--muted); font-weight:500; }
+  .lane.speaking .name { color:var(--c); font-weight:700; }
+  .wave { width:100%; height:72px; display:block; }
+  #laneUser { --c:var(--user); } #laneModel { --c:var(--model); }
+
+  /* モデルの文字 */
+  #logbox { flex:1; min-height:0; display:flex; flex-direction:column; gap:10px; }
+  .loghead { display:flex; align-items:center; gap:8px; font-size:13px; font-weight:700; color:var(--model); }
+  .loghead .mark { width:10px; height:10px; border-radius:50%; background:var(--model); }
+  #log p:not(.hint) { border-left:3px solid var(--model); padding-left:12px; }
+  #log { flex:1; min-height:80px; overflow-y:auto; display:flex; flex-direction:column; gap:8px;
+    font-size:15px; line-height:1.6; }
+  #log p { margin:0; white-space:pre-wrap; word-break:break-word; }
+  #log p.live { opacity:.55; }
+  .hint { color:var(--muted); font-size:13px; line-height:1.8; }
+
+  footer { font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums; line-height:1.6; }
+  @media (max-width:420px) { .lane { padding:10px; } .orb { width:30px; height:30px; } .wave { height:56px; } }
+</style>
+</head>
+<body>
+<div class="top">
+  <button id="talk" disabled>会話を開始</button>
+  <span id="dot"></span>
+  <span id="now" class="idle">接続中…</span>
+</div>
+
+<div class="lanes">
+  <div class="lane" id="laneModel">
+    <div class="who"><div class="orb"></div><span class="name">モデル</span></div>
+    <canvas class="wave"></canvas>
+  </div>
+  <div class="lane" id="laneUser">
+    <div class="who"><div class="orb"></div><span class="name">あなた</span></div>
+    <canvas class="wave"></canvas>
+  </div>
+</div>
+
+<section id="logbox">
+  <div class="loghead"><span class="mark"></span>モデルの発話</div>
+  <div id="log"><div class="hint">ヘッドホン推奨 (スピーカーの声をマイクが拾うと、モデルが自分の声を聞いてしまいます)。<br>「会話を開始」でマイクが常に ON になり、聞く・話す・割り込むはモデルが 80 ms ごとに判断します。<br>ここにモデルが話している文字が出ます (あなたの声は文字にしません)。</div></div>
+</section>
+
+<footer><span id="model"></span><br><span id="stats"></span></footer>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const talk = $('talk'), nowEl = $('now'), dot = $('dot'), logEl = $('log');
+let ws, active = false, connected = false, ckpt = '';
+let micStream, recCtx, recNode, micAnalyser;
+let playCtx = null, playAnalyser = null, nextTime = 0, sampleRate = 48000;
+const PREROLL = 0.25;              // 再生の溜め (秒): 届くタイミングの揺れを吸収
+let live = null;                   // 表示中 (未確定) の発話
+
+// ---- 文字 ----
+function addText(text, final) {
+  const hint = logEl.querySelector('.hint'); if (hint) hint.remove();
+  if (!live) {
+    live = document.createElement('p'); live.className = 'live';
+    logEl.appendChild(live);
+  }
+  live.textContent = text;
+  if (final) { live.classList.remove('live'); live = null; }
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+// ---- WebSocket ----
+function connect() {
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+  ws.binaryType = 'arraybuffer';
+  ws.onclose = () => { connected = false; active = false; talk.disabled = true; updateButton(); setIdle('切断 — 再読込してください'); };
+  ws.onmessage = (ev) => {
+    if (typeof ev.data !== 'string') { if (active) play(ev.data); return; }
+    const m = JSON.parse(ev.data);
+    if (m.type === 'ready') {
+      sampleRate = m.sample_rate; ckpt = m.ckpt; connected = true;
+      $('model').textContent = ckpt; talk.disabled = false; setIdle('待機中');
+    } else if (m.type === 'asst') {
+      addText(m.text, m.final);
+    } else if (m.type === 'stats') {
+      const buf = playCtx ? Math.max(0, nextTime - playCtx.currentTime) : 0;
+      $('stats').textContent = `処理 ${m.ms_per_step} ms / 80 ms ・ 固定の遅れ ${m.lookahead_ms} ms (耳の先読み ${m.ear_ms} ms) ・ 再生バッファ ${Math.round(buf * 1000)} ms`;
+    }
+  };
+}
+
+// ---- 再生 (Float32 48kHz を切れ目なくつなぐ。音量は実際に鳴らす直前で測る) ----
+function play(arrbuf) {
+  const f = new Float32Array(arrbuf);
+  if (!f.length) return;
+  const buf = playCtx.createBuffer(1, f.length, sampleRate);
+  buf.copyToChannel(f, 0);
+  const src = playCtx.createBufferSource(); src.buffer = buf; src.connect(playAnalyser);
+  const now = playCtx.currentTime;
+  if (nextTime < now) nextTime = now + PREROLL;     // 途切れたら溜め直す
+  src.start(nextTime); nextTime += buf.duration;
+}
+
+// ---- マイク (16kHz、常時送信) ----
+// AudioWorklet の処理 (音声スレッド): 128 サンプルずつ届く入力を chunk サンプル溜めて、たまるごとにメインのスレッドへ渡す
+const MIC_WORKLET = `
+class MicChunker extends AudioWorkletProcessor {
+  constructor(opt) {
+    super();
+    this.n = opt.processorOptions.chunk;
+    this.buf = new Float32Array(this.n);
+    this.pos = 0;
+  }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch) return true;
+    let i = 0;
+    while (i < ch.length) {
+      const k = Math.min(this.n - this.pos, ch.length - i);
+      this.buf.set(ch.subarray(i, i + k), this.pos);
+      this.pos += k; i += k;
+      if (this.pos === this.n) {
+        this.port.postMessage(this.buf, [this.buf.buffer]);   // 所有権ごと渡す (コピーなし)
+        this.buf = new Float32Array(this.n);
+        this.pos = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('mic-chunker', MicChunker);
+`;
+let rsPos = 0, rsPrev = 0;
+function to16k(f, srcRate) {
+  if (srcRate === 16000) return new Float32Array(f);
+  const ratio = srcRate / 16000, out = [];
+  let pos = rsPos;
+  while (pos < f.length) {
+    const j = Math.floor(pos), frac = pos - j;
+    const a = j === -1 ? rsPrev : f[j];
+    const b = j + 1 < f.length ? f[j + 1] : f[f.length - 1];
+    out.push(a * (1 - frac) + b * frac);
+    pos += ratio;
+  }
+  rsPos = pos - f.length; rsPrev = f[f.length - 1];
+  return Float32Array.from(out);
+}
+
+async function ensureAudio() {
+  if (!micStream) micStream = await navigator.mediaDevices.getUserMedia(
+    { audio: { channelCount:1, echoCancellation:true, noiseSuppression:true, autoGainControl:true } });
+  if (!recCtx) {
+    recCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+    const source = recCtx.createMediaStreamSource(micStream);
+    micAnalyser = recCtx.createAnalyser(); micAnalyser.fftSize = 2048;
+    source.connect(micAnalyser);
+    const send = (f) => { if (active && ws.readyState === 1) ws.send(to16k(f, recCtx.sampleRate).buffer); };
+    if (recCtx.audioWorklet) {
+      // AudioWorklet: 音声専用のスレッドで 80 ms (サーバーの 1 マス) ずつ切り出し、メインのスレッドへ渡して送る
+      const url = URL.createObjectURL(new Blob([MIC_WORKLET], { type: 'application/javascript' }));
+      await recCtx.audioWorklet.addModule(url);
+      URL.revokeObjectURL(url);
+      recNode = new AudioWorkletNode(recCtx, 'mic-chunker', {
+        numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1,
+        processorOptions: { chunk: Math.round(recCtx.sampleRate * 0.08) } });
+      recNode.port.onmessage = (e) => send(e.data);
+      source.connect(recNode); recNode.connect(recCtx.destination);   // 出力は無音 (書かない)。つないでおくと確実に処理が回る
+    } else {
+      // AudioWorklet の無いブラウザ用 (非推奨の ScriptProcessor、1024 サンプルごと)
+      recNode = recCtx.createScriptProcessor(1024, 1, 1);
+      recNode.onaudioprocess = (e) => send(e.inputBuffer.getChannelData(0));
+      source.connect(recNode); recNode.connect(recCtx.destination);
+    }
+  }
+  if (recCtx.state === 'suspended') await recCtx.resume();
+  if (!playCtx) {
+    playCtx = new (window.AudioContext || window.webkitAudioContext)();
+    playAnalyser = playCtx.createAnalyser(); playAnalyser.fftSize = 2048;
+    playAnalyser.connect(playCtx.destination);
+  }
+  if (playCtx.state === 'suspended') await playCtx.resume();
+}
+
+function updateButton() {
+  talk.textContent = active ? '会話を停止' : '会話を開始';
+  talk.classList.toggle('on', active);
+}
+
+async function toggle() {
+  if (ws.readyState !== 1) return;
+  if (!active) {
+    await ensureAudio();
+    ws.send(JSON.stringify({ type: 'start' }));                   // 毎回、会話を最初から
+    rsPos = 0; rsPrev = 0; nextTime = 0;
+    live = null;
+    active = true;
+  } else {
+    active = false;
+    if (live) { live.classList.remove('live'); live = null; }
+    setIdle('停止中');
+  }
+  updateButton();
+}
+
+// ---- どちらが話しているか + 波形 ----
+// 音量 (dBFS) がしきい値を超えたら「話している」。切れ目で点滅しないよう HOLD 秒は保つ。
+const BIN = 0.05, SPAN = 6, NBIN = Math.round(SPAN / BIN);    // 20 本/秒、直近 6 秒
+const ON_DB = { user: -42, model: -48 }, HOLD = 0.35;
+const tracks = {
+  user:  { lane: $('laneUser'),  analyser: () => micAnalyser,  hist: new Float32Array(NBIN), last: 0, until: 0, buf: null },
+  model: { lane: $('laneModel'), analyser: () => playAnalyser, hist: new Float32Array(NBIN), last: 0, until: 0, buf: null },
+};
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+function readPeak(tr, seconds) {
+  const an = tr.analyser();
+  if (!an) return 0;
+  if (!tr.buf || tr.buf.length !== an.fftSize) tr.buf = new Float32Array(an.fftSize);
+  an.getFloatTimeDomainData(tr.buf);
+  const n = Math.min(tr.buf.length, Math.max(128, Math.ceil(seconds * an.context.sampleRate)));
+  let pk = 0;
+  for (let i = tr.buf.length - n; i < tr.buf.length; i++) { const v = Math.abs(tr.buf[i]); if (v > pk) pk = v; }
+  return pk;
+}
+const toDb = (pk) => 20 * Math.log10(Math.max(pk, 1e-6));
+const level = (db) => Math.max(0, Math.min(1, (db + 60) / 60));   // -60..0 dB → 0..1
+
+function drawWave(canvas, hist, head, color) {
+  const w = canvas.clientWidth, h = canvas.clientHeight, dpr = window.devicePixelRatio || 1;
+  if (canvas.width !== Math.round(w * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = color;
+  const step = w / NBIN, bw = Math.max(1.5, step * 0.6), mid = h / 2;
+  for (let i = 0; i < NBIN; i++) {                                 // 右端が最新
+    const v = hist[(head - i + NBIN) % NBIN];
+    const bh = Math.max(2, v * (h - 16));
+    ctx.globalAlpha = v > 0.02 ? 1 : 0.35;
+    ctx.fillRect(w - (i + 1) * step + (step - bw) / 2, mid - bh / 2, bw, bh);
+  }
+  ctx.globalAlpha = 1;
+}
+
+let lastT = performance.now() / 1000;
+function frame() {
+  requestAnimationFrame(frame);
+  const t = performance.now() / 1000, dt = Math.min(0.25, t - lastT); lastT = t;
+  const bin = Math.floor(t / BIN), speaking = {};
+  for (const [key, tr] of Object.entries(tracks)) {
+    const db = active ? toDb(readPeak(tr, dt)) : -120;
+    const lv = level(db);
+    if (bin !== tr.last) { for (let b = tr.last + 1; b <= bin && b - tr.last <= NBIN; b++) tr.hist[b % NBIN] = 0; tr.last = bin; }
+    tr.hist[bin % NBIN] = Math.max(tr.hist[bin % NBIN], lv);
+    if (db > ON_DB[key]) tr.until = t + HOLD;
+    speaking[key] = active && t < tr.until;
+    tr.lane.classList.toggle('speaking', speaking[key]);
+    const orb = tr.lane.querySelector('.orb');
+    orb.style.transform = `scale(${0.8 + 0.35 * lv})`;
+    drawWave(tr.lane.querySelector('.wave'), tr.hist, bin % NBIN, css(key === 'user' ? '--user' : '--model'));
+  }
+  if (active) {
+    const s = speaking.user && speaking.model ? 'both' : speaking.user ? 'user' : speaking.model ? 'model' : 'idle';
+    nowEl.className = s;
+    nowEl.textContent = { both: '同時に話しています', user: 'あなたが話しています', model: 'モデルが話しています', idle: '静か' }[s];
+    dot.style.background = css({ both: '--both', user: '--user', model: '--model', idle: '--muted' }[s]);
+  }
+}
+function setIdle(text) { nowEl.className = 'idle'; nowEl.textContent = text; dot.style.background = connected ? css('--muted') : css('--line'); }
+
+talk.addEventListener('click', toggle);
+connect();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
